@@ -1,0 +1,46 @@
+/* CSS reference: https://www.wix.com/velo/reference/$w/styling-elements-with-css */
+
+/************************************************************************************************************************
+ Please remember that this is a global CSS file. If you target a global element it will change it for a all elements
+ accross the site. remeber to make custom classes if you need to work with just a single element.
+************************************************************************************************************************/
+ 
+
+.root {
+    /* Dark Blues */
+    --prussian-blue:#053249;
+    --indigo-dye:   #014361;
+    --lapis-lazuli: #01618D;
+
+    /* Light Blues */
+    --picton-blue:   #4EB4E3;
+    --aero:          #3AC2E4;
+    --sky-blue:      #5DCDE9;
+    --non-photo-blue:#8ADBEF;
+
+    /* Yellows */
+    --ivory:  #FDFBED;
+    --vinilla:#FBF3B1;
+    --maize:  #F7E352;
+    --gold:   #FFD633;
+    --jonquil:#FFD21F;
+
+    /* Oranges */
+    --hunyadi-yellow :#FDBD5E;
+    --orange-web:     #FCAD36;
+    --orange-peel:    #FB9C0E;
+}
+
+.horizontal-menu__item:hover {
+    background-color: #FDFBED;
+}
+
+/* This gives all buttons rounded corners */
+.button {
+    border-radius: 20rem;
+}
+
+.circleclip.image {
+  border-radius: 50%;
+  object-fit: cover;
+}

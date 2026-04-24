@@ -1,0 +1,72 @@
+import { Permissions, webMethod } from "wix-web-module";
+import { fetch } from 'wix-fetch';
+import { getSecret } from 'wix-secrets-backend';
+
+
+// Helper to get configuration
+async function getSupabaseConfig() {
+    return {
+        url: await getSecret("SUPABASE_URL"),
+        key: await getSecret("SUPABASE_SERVICE_ROLE_KEY")
+    };
+}
+
+export const signUpHost = webMethod(Permissions.Anyone, async (data) => {
+    const { url, key } = await getSupabaseConfig();
+
+    // 1. Create Auth User
+    const authRes = await fetch(`${url}/auth/v1/admin/users`, {
+        method: "POST",
+        headers: { "apikey": key, "Authorization": `Bearer ${key}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ email: data.email, password: data.password, email_confirm: true })
+    });
+    const authUser = await authRes.json();
+    if (!authRes.ok) throw new Error(authUser.msg || "Auth failed");
+
+    // 2. Insert Host Record
+    const hostRes = await fetch(`${url}/rest/v1/hosts`, {
+        method: "POST",
+        headers: { "apikey": key, "Authorization": `Bearer ${key}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+            id: authUser.id,
+            organization_name: data.organization_name || "New Org",
+            plan_type: "free",
+            max_students: 50,
+            max_instructors: 2
+        })
+    });
+    if (!hostRes.ok) throw new Error("Database insert failed");
+    return { success: true, userId: authUser.id };
+});
+
+export const getHostData = webMethod(Permissions.Anyone, async (userId) => {
+    const { url, key } = await getSupabaseConfig();
+    const res = await fetch(`${url}/rest/v1/hosts?id=eq.${userId}&select=*`, {
+        method: "GET",
+        headers: { "apikey": key, "Authorization": `Bearer ${key}` }
+    });
+    const data = await res.json();
+    return data[0];
+});
+
+// Placeholders for the other dashboard calls
+export const getDashboardStats = webMethod(Permissions.Anyone, async () => ({ students: 0, instructors: 0, programs: 0 }));
+export const getPrograms = webMethod(Permissions.Anyone, async (id) => []);
+export const upgradePlan = webMethod(Permissions.Anyone, async (id) => ({ success: true }));
+
+export const getInstructors = webMethod(Permissions.Anyone, async (hostId) => {
+    const url = await getSecret("SUPABASE_URL");
+    const key = await getSecret("SUPABASE_SERVICE_ROLE_KEY");
+
+    // We filter by 'host_id' so the host only sees THEIR instructors
+    const res = await fetch(`${url}/rest/v1/instructors?host_id=eq.${hostId}&select=*`, {
+        method: "GET",
+        headers: {
+            "apikey": key,
+            "Authorization": `Bearer ${key}`
+        }
+    });
+
+    if (!res.ok) throw new Error("Could not fetch instructors");
+    return await res.json();
+});

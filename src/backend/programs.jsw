@@ -1,0 +1,299 @@
+// programs.jsw
+// ============================================================
+
+import { fetch } from "wix-fetch";
+import { getSecret } from "wix-secrets-backend";
+
+// ─────────────────────────────────────────────────────────
+// HELPER — build Supabase request headers
+// ─────────────────────────────────────────────────────────
+async function getHeaders(accessToken) {
+  const ANON_KEY = await getSecret("SUPABASE_ANON_KEY");
+  return {
+    "Content-Type":  "application/json",
+    "apikey":        ANON_KEY,
+    "Authorization": `Bearer ${accessToken}`
+  };
+}
+
+async function safeJson(res) {
+  try { return await res.json(); }
+  catch (_) { return null; }
+}
+
+// ─────────────────────────────────────────────────────────
+// 1. CREATE PROGRAM
+// Inserts a new program row linked to a host.
+// Returns the created program object.
+//
+// programData shape:
+// {
+//   name:        string  (required)
+//   description: string  (optional)
+//   start_date:  string  ISO date e.g. "2025-09-01" (optional)
+//   end_date:    string  ISO date (optional)
+//   max_students:number  (optional — defaults to host plan limit)
+//   location:    string  (optional)
+//   status:      string  "draft" | "active" | "completed" (default "draft")
+// }
+// ─────────────────────────────────────────────────────────
+export async function createProgram(hostId, programData, accessToken) {
+  const SUPABASE_URL = await getSecret("SUPABASE_URL");
+  const headers      = await getHeaders(accessToken);
+
+  if (!programData.name || !programData.name.trim()) {
+    throw new Error("Program name is required");
+  }
+
+  const payload = {
+    host_id:      hostId,
+    name:         programData.name.trim(),
+    description:  programData.description?.trim()  || "",
+    start_date:   programData.start_date            || null,
+    end_date:     programData.end_date              || null,
+    max_students: programData.max_students          || null,
+    location:     programData.location?.trim()      || "",
+    status:       programData.status                || "draft"
+  };
+
+  const res = await fetch(
+    `${SUPABASE_URL}/rest/v1/programs`,
+    {
+      method:  "POST",
+      headers: { ...headers, "Prefer": "return=representation" },
+      body:    JSON.stringify(payload)
+    }
+  );
+
+  if (res.status === 401) throw new Error("UNAUTHORIZED");
+  if (!res.ok) {
+    const errBody = await safeJson(res);
+    throw new Error(errBody?.message || `createProgram failed: ${res.status}`);
+  }
+
+  const data = await safeJson(res);
+  return Array.isArray(data) ? data[0] : data;
+}
+
+// ─────────────────────────────────────────────────────────
+// 2. GET ALL PROGRAMS FOR HOST
+// Returns programs with instructor count embedded.
+// Uses Supabase's select embedding to join instructor_programs.
+// ─────────────────────────────────────────────────────────
+export async function getProgramsWithStats(hostId, accessToken) {
+  const SUPABASE_URL = await getSecret("SUPABASE_URL");
+  const headers      = await getHeaders(accessToken);
+
+  // Embed instructor count via the join table
+  const res = await fetch(
+    `${SUPABASE_URL}/rest/v1/programs?host_id=eq.${hostId}` +
+    `&select=*,instructor_programs(count)` +
+    `&order=created_at.desc`,
+    { method: "GET", headers }
+  );
+
+  if (res.status === 401) throw new Error("UNAUTHORIZED");
+  if (!res.ok) throw new Error(`getProgramsWithStats failed: ${res.status}`);
+
+  const data = await safeJson(res);
+  if (!Array.isArray(data)) return [];
+
+  // Normalize the embedded count into a flat instructorCount field
+  return data.map(p => ({
+    ...p,
+    instructorCount: Array.isArray(p.instructor_programs)
+      ? p.instructor_programs.length
+      : 0
+  }));
+}
+
+// ─────────────────────────────────────────────────────────
+// 3. GET SINGLE PROGRAM
+// Returns one program by ID with its assigned instructors
+// ─────────────────────────────────────────────────────────
+export async function getProgramById(programId, hostId, accessToken) {
+  const SUPABASE_URL = await getSecret("SUPABASE_URL");
+  const headers      = await getHeaders(accessToken);
+
+  // Fetch program + its instructors via join
+  const res = await fetch(
+    `${SUPABASE_URL}/rest/v1/programs?id=eq.${programId}&host_id=eq.${hostId}` +
+    `&select=*,instructor_programs(instructor_id,instructors(id,name,email,status))`,
+    { method: "GET", headers }
+  );
+
+  if (res.status === 401) throw new Error("UNAUTHORIZED");
+  if (!res.ok) throw new Error(`getProgramById failed: ${res.status}`);
+
+  const data = await safeJson(res);
+  if (!Array.isArray(data) || data.length === 0) return null;
+
+  const program = data[0];
+
+  // Flatten nested instructors into a clean array
+  program.assignedInstructors = (program.instructor_programs || [])
+    .map(ip => ip.instructors)
+    .filter(Boolean);
+
+  return program;
+}
+
+// ─────────────────────────────────────────────────────────
+// 4. UPDATE PROGRAM
+// Patches any fields on an existing program.
+// Only the host that owns it can update (enforced by RLS).
+// ─────────────────────────────────────────────────────────
+export async function updateProgram(programId, hostId, updates, accessToken) {
+  const SUPABASE_URL = await getSecret("SUPABASE_URL");
+  const headers      = await getHeaders(accessToken);
+
+  // Only allow safe fields to be updated
+  const allowed = ["name","description","start_date","end_date",
+                   "max_students","location","status"];
+  const payload = {};
+  allowed.forEach(key => {
+    if (updates[key] !== undefined) payload[key] = updates[key];
+  });
+
+  if (Object.keys(payload).length === 0) {
+    throw new Error("No valid fields to update");
+  }
+
+  const res = await fetch(
+    `${SUPABASE_URL}/rest/v1/programs?id=eq.${programId}&host_id=eq.${hostId}`,
+    {
+      method:  "PATCH",
+      headers: { ...headers, "Prefer": "return=representation" },
+      body:    JSON.stringify(payload)
+    }
+  );
+
+  if (res.status === 401) throw new Error("UNAUTHORIZED");
+  if (!res.ok) throw new Error(`updateProgram failed: ${res.status}`);
+
+  const data = await safeJson(res);
+  return Array.isArray(data) ? data[0] : data;
+}
+
+// ─────────────────────────────────────────────────────────
+// 5. DELETE PROGRAM
+// Soft-delete by setting status to "archived"
+// so data is preserved. Hard-delete available below.
+// ─────────────────────────────────────────────────────────
+export async function archiveProgram(programId, hostId, accessToken) {
+  return updateProgram(programId, hostId, { status: "archived" }, accessToken);
+}
+
+// Hard delete — use with caution, removes all join records too
+export async function deleteProgram(programId, hostId, accessToken) {
+  const SUPABASE_URL = await getSecret("SUPABASE_URL");
+  const headers      = await getHeaders(accessToken);
+
+  // Delete instructor_programs join rows first (FK constraint)
+  await fetch(
+    `${SUPABASE_URL}/rest/v1/instructor_programs?program_id=eq.${programId}`,
+    { method: "DELETE", headers }
+  );
+
+  // Then delete the program itself
+  const res = await fetch(
+    `${SUPABASE_URL}/rest/v1/programs?id=eq.${programId}&host_id=eq.${hostId}`,
+    { method: "DELETE", headers }
+  );
+
+  if (res.status === 401) throw new Error("UNAUTHORIZED");
+  if (!res.ok) throw new Error(`deleteProgram failed: ${res.status}`);
+
+  return true;
+}
+
+// ─────────────────────────────────────────────────────────
+// 6. ASSIGN INSTRUCTOR TO PROGRAM
+// Links an existing instructor to a program.
+// Checks for duplicate assignment before inserting.
+// ─────────────────────────────────────────────────────────
+export async function assignInstructorToProgram(programId, instructorId, hostId, accessToken) {
+  const SUPABASE_URL = await getSecret("SUPABASE_URL");
+  const headers      = await getHeaders(accessToken);
+
+  // Check for existing assignment to avoid duplicates
+  const checkRes = await fetch(
+    `${SUPABASE_URL}/rest/v1/instructor_programs` +
+    `?program_id=eq.${programId}&instructor_id=eq.${instructorId}&select=id`,
+    { method: "GET", headers }
+  );
+
+  const existing = await safeJson(checkRes);
+  if (Array.isArray(existing) && existing.length > 0) {
+    throw new Error("ALREADY_ASSIGNED");
+  }
+
+  const res = await fetch(
+    `${SUPABASE_URL}/rest/v1/instructor_programs`,
+    {
+      method:  "POST",
+      headers: { ...headers, "Prefer": "return=representation" },
+      body:    JSON.stringify({
+        program_id:    programId,
+        instructor_id: instructorId,
+        assigned_by:   hostId
+      })
+    }
+  );
+
+  if (res.status === 401) throw new Error("UNAUTHORIZED");
+  if (!res.ok) throw new Error(`assignInstructorToProgram failed: ${res.status}`);
+
+  const data = await safeJson(res);
+  return Array.isArray(data) ? data[0] : data;
+}
+
+// ─────────────────────────────────────────────────────────
+// 7. REMOVE INSTRUCTOR FROM PROGRAM
+// Deletes the join row only — instructor record stays.
+// ─────────────────────────────────────────────────────────
+export async function removeInstructorFromProgram(programId, instructorId, accessToken) {
+  const SUPABASE_URL = await getSecret("SUPABASE_URL");
+  const headers      = await getHeaders(accessToken);
+
+  const res = await fetch(
+    `${SUPABASE_URL}/rest/v1/instructor_programs` +
+    `?program_id=eq.${programId}&instructor_id=eq.${instructorId}`,
+    { method: "DELETE", headers }
+  );
+
+  if (res.status === 401) throw new Error("UNAUTHORIZED");
+  if (!res.ok) throw new Error(`removeInstructorFromProgram failed: ${res.status}`);
+
+  return true;
+}
+
+// ─────────────────────────────────────────────────────────
+// 8. GET INSTRUCTORS AVAILABLE TO ASSIGN
+// Returns host's instructors NOT already on this program,
+// so the UI can show only assignable instructors.
+// ─────────────────────────────────────────────────────────
+export async function getAvailableInstructors(programId, hostId, accessToken) {
+  const SUPABASE_URL = await getSecret("SUPABASE_URL");
+  const headers      = await getHeaders(accessToken);
+
+  // Get all instructors for this host
+  const allRes = await fetch(
+    `${SUPABASE_URL}/rest/v1/instructors?host_id=eq.${hostId}&select=id,name,email,status`,
+    { method: "GET", headers }
+  );
+
+  if (allRes.status === 401) throw new Error("UNAUTHORIZED");
+  const allInstructors = await safeJson(allRes) || [];
+
+  // Get instructors already on this program
+  const assignedRes = await fetch(
+    `${SUPABASE_URL}/rest/v1/instructor_programs?program_id=eq.${programId}&select=instructor_id`,
+    { method: "GET", headers }
+  );
+  const assigned = await safeJson(assignedRes) || [];
+  const assignedIds = new Set(assigned.map(a => a.instructor_id));
+
+  // Return only those not yet assigned
+  return allInstructors.filter(i => !assignedIds.has(i.id));
+}

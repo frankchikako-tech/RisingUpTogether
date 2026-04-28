@@ -3,9 +3,12 @@
 // ============================================================
 import { session } from "wix-storage";
 import wixLocation from "wix-location";
-import { 
-    getHostData, getDashboardStats, getPrograms, 
-    getInstructors, upgradePlan 
+import {
+  getHostData,
+  getDashboardStats,
+  getProgramsWithStats,
+  getInstructors,
+  upgradePlan
 } from "backend/host";
 
 // ─────────────────────────────────────────────
@@ -48,7 +51,7 @@ $w.onReady(async function () {
     // 6. FETCH STATS and programs/instructors in parallel
     const [stats, programs, instructors] = await Promise.all([
       getDashboardStats(host.id, accessToken),
-      getPrograms(host.id, accessToken),
+      getProgramsWithStats(host.id, accessToken),
       getInstructors(host.id, accessToken)
     ]);
 

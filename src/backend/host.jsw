@@ -1,6 +1,7 @@
 import { Permissions, webMethod } from "wix-web-module";
 import { fetch } from 'wix-fetch';
 import { getSecret } from 'wix-secrets-backend';
+import { getProgramsWithStats } from "backend/programs";
 
 
 // Helper to get configuration
